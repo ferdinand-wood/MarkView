@@ -650,6 +650,7 @@
         const m = e.data;
         switch (m.type) {
             case 'update':
+                if (m.keepPlace) syncedLine = null; // changed on disk: the reader has not moved
                 article.innerHTML = m.html;
                 updateLarge(); // before any layout of the new content
                 enhance().then(refreshFind); // again once math and diagrams are in

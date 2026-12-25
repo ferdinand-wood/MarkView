@@ -130,14 +130,15 @@
             if (this.ready) this.iframe.contentWindow?.postMessage(message, DOC_ORIGIN);
         }
 
-        async pushRender() {
+        // keepPlace: the preview stays where it is instead of returning to the editor's line.
+        async pushRender(keepPlace = false) {
             if (!this.ready) {
                 this.stale = true; // sent when the page reports ready
                 return;
             }
             this.stale = false;
             const html = await invoke('render', { text: this.text });
-            this.post({ type: 'update', html });
+            this.post({ type: 'update', html, keepPlace });
         }
 
         async navigate(fragment) {
@@ -476,7 +477,7 @@
         doc.setContent(file);
         if (doc.diskNotice) hideBanner(doc);
         doc.syncEditor();
-        doc.pushRender();
+        doc.pushRender(true);
         updateChrome();
     }
 
@@ -672,7 +673,14 @@
                 showBanner(doc, 'error', t('banner.reloadFailed'), String(e));
             }
         }
-        await doc.navigate();
+        // Replace the content in place, so the view stays where it is. A new page would start at the
+        // top; it is only loaded when there is none yet to update.
+        if (doc.ready) {
+            await doc.pushRender(true);
+            doc.post({ type: 'refreshImages' });
+        } else {
+            await doc.navigate();
+        }
         updateChrome();
     }
 

@@ -72,6 +72,72 @@ function themeExtensions(theme) {
         : [lightTheme, syntaxHighlighting(markdownLight)];
 }
 
+// The changes that turn `a` into `b`, line by line: lines found once in both texts anchor the
+// comparison (patience diff). Replacing only what differs lets CodeMirror keep the cursor and the
+// scroll position; replacing the whole text would send both to the top.
+function diffChanges(a, b) {
+    const x = a.split(/(?<=\n)/);
+    const y = b.split(/(?<=\n)/);
+    const changes = [];
+    // Compares x[i..iEnd) with y[j..jEnd); `from` is the character offset of x[i] in `a`.
+    function walk(i, iEnd, j, jEnd, from) {
+        while (i < iEnd && j < jEnd && x[i] === y[j]) { from += x[i].length; i++; j++; }
+        while (i < iEnd && j < jEnd && x[iEnd - 1] === y[jEnd - 1]) { iEnd--; jEnd--; }
+        if (i === iEnd && j === jEnd) return;
+        const anchors = uniqueMatches(i, iEnd, j, jEnd);
+        if (!anchors.length) {
+            replace(from, x.slice(i, iEnd).join(''), y.slice(j, jEnd).join(''));
+            return;
+        }
+        for (const [ai, aj] of anchors) {
+            walk(i, ai, j, aj, from);
+            while (i < ai) from += x[i++].length;
+            j = aj;
+        }
+        walk(i, iEnd, j, jEnd, from);
+    }
+    // The longest ordered run of [x index, y index] pairs of lines that occur once on each side.
+    function uniqueMatches(i, iEnd, j, jEnd) {
+        const seen = new Map(); // line -> [count in x, count in y, index in y]
+        for (let k = i; k < iEnd; k++) {
+            const s = seen.get(x[k]);
+            if (s) s[0]++;
+            else seen.set(x[k], [1, 0, 0]);
+        }
+        for (let k = j; k < jEnd; k++) {
+            const s = seen.get(y[k]);
+            if (s) { s[1]++; s[2] = k; }
+        }
+        const tails = []; // tails[n]: the last pair of the best run of length n + 1
+        for (let k = i; k < iEnd; k++) {
+            const s = seen.get(x[k]);
+            if (s[0] !== 1 || s[1] !== 1) continue;
+            let lo = 0;
+            let hi = tails.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (tails[mid].j < s[2]) lo = mid + 1;
+                else hi = mid;
+            }
+            tails[lo] = { i: k, j: s[2], previous: tails[lo - 1] };
+        }
+        const run = [];
+        for (let p = tails[tails.length - 1]; p; p = p.previous) run.push([p.i, p.j]);
+        return run.reverse();
+    }
+    // Narrowed to the characters that differ, so a cursor inside an edited line stays put.
+    function replace(from, old, next) {
+        let start = 0;
+        const max = Math.min(old.length, next.length);
+        while (start < max && old[start] === next[start]) start++;
+        let end = 0;
+        while (end < max - start && old[old.length - 1 - end] === next[next.length - 1 - end]) end++;
+        changes.push({ from: from + start, to: from + old.length - end, insert: next.slice(start, next.length - end) });
+    }
+    walk(0, x.length, 0, y.length, 0);
+    return changes;
+}
+
 /**
  * Creates an editor.
  * options: { text, theme, phrases, onChange(text), onScroll(line), onPasteImage(file) }
@@ -140,16 +206,14 @@ function create(parent, options) {
         view,
         getText: () => view.state.doc.toString(),
         setText(text) {
-            if (text === view.state.doc.toString()) return;
-            const scroll = view.scrollDOM.scrollTop;
-            const head = Math.min(view.state.selection.main.head, text.length);
+            const current = view.state.doc.toString();
+            if (text === current) return;
             suppress = true;
             try {
-                view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: head } });
+                view.dispatch({ changes: diffChanges(current, text) });
             } finally {
                 suppress = false;
             }
-            view.scrollDOM.scrollTop = scroll;
         },
         insert(text) {
             const { from, to } = view.state.selection.main;
